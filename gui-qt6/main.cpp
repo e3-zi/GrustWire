@@ -1107,6 +1107,7 @@ private slots:
             }
             samples.push_back(gs);
         }
+        m_graph->setTimeRangeSecs(m_rangeSecs);
         m_graph->setSamples(samples);
         if (m_graphOverview) m_graphOverview->setSamples(samples);
         if (m_usageOverview) m_usageOverview->setSamples(samples);
@@ -1881,8 +1882,16 @@ private:
             b->setCheckable(true);
             if (ranges[i].second == 300) b->setChecked(true);
             rg->addButton(b);
+            m_rangeBtns.insert(ranges[i].second, b);
             connect(b, &QPushButton::clicked, this, [this, sec = ranges[i].second]() {
                 m_rangeSecs = sec;
+                if (m_settingsRangeCombo) {
+                    const int idx = m_settingsRangeCombo->findData(QVariant::fromValue<qulonglong>(sec));
+                    if (idx >= 0 && m_settingsRangeCombo->currentIndex() != idx) {
+                        const QSignalBlocker blocker(m_settingsRangeCombo);
+                        m_settingsRangeCombo->setCurrentIndex(idx);
+                    }
+                }
                 refreshAll();
             });
             ctrl->addWidget(b);
@@ -2680,6 +2689,9 @@ private:
         m_settingsRangeCombo->addItem("1 month", QVariant::fromValue<qulonglong>(2592000));
         connect(m_settingsRangeCombo, &QComboBox::currentIndexChanged, this, [this](int idx) {
             m_rangeSecs = m_settingsRangeCombo->itemData(idx).toULongLong();
+            if (auto* btn = m_rangeBtns.value(m_rangeSecs, nullptr)) {
+                btn->setChecked(true);
+            }
             refreshAll();
         });
         appForm->addRow(rangeLbl, m_settingsRangeCombo);
@@ -2954,6 +2966,7 @@ private:
     bool m_simMode;
     bool m_darkTheme = true;
     uint64_t m_rangeSecs = 300;
+    QMap<uint64_t, QPushButton*> m_rangeBtns;
     QButtonGroup* m_navGroup = nullptr;
     QStackedWidget* m_pages = nullptr;
     QToolButton* m_alertsTabBtn = nullptr;

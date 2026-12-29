@@ -11,6 +11,11 @@
   </description>
   <launchable type="desktop-id">grustwire.desktop</launchable>
   <releases>
+    <release version="0.0.2" date="2026-12-29">
+      <description>
+        <p>Fixed Graph time-range filters (1m, 1w, 24h, 3h, 5m) by adding a 1-hour 1-second ring buffer plus a 30-day 1-minute rollup buffer with downsampling in the Rust engine, mapping GraphWidget samples/pins/X-axis labels onto the true selected time window, showing the active range in the top-right badge, and syncing the RangePill buttons with Settings.</p>
+      </description>
+    </release>
     <release version="0.0.1" date="2026-12-29">
       <description>
         <p>Initial clean release of GrustWire with kernel-direct eBPF telemetry and per-process directional firewall blocking, distro-agnostic Protection tab with instant rule apply, GlassWire-inspired glassmorphism Dark and Light Qt6 themes, interactive Graph with event pins, 4-column Usage overview, Alerts, LAN Things discovery, and Settings with verified in-app AppImage updates.</p>

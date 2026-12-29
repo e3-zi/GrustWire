@@ -109,9 +109,24 @@ void GraphWidget::setPanPercent(int percent) {
     update();
 }
 
+void GraphWidget::setTimeRangeSecs(uint64_t secs) {
+    if (m_timeRangeSecs != secs) {
+        m_timeRangeSecs = secs;
+        update();
+    }
+}
+
+static QString fmtRangeLabel(uint64_t secs) {
+    if (secs >= 2592000) return "1m";
+    if (secs >= 604800) return "1w";
+    if (secs >= 86400) return "24h";
+    if (secs >= 10800) return "3h";
+    return QString("%1m").arg(std::max<uint64_t>(1, secs / 60));
+}
+
 QPair<int, int> GraphWidget::visibleSlice() const {
     const int n = m_samples.size();
-    if (m_overview || n <= 2 || m_zoomPercent >= 100) {
+    if (m_overview || n <= 2 || m_zoomPercent >= 100 || (!m_compact && m_timeRangeSecs > 0)) {
         return {0, n};
     }
     const int count = std::max(2, (n * m_zoomPercent) / 100);
@@ -189,6 +204,27 @@ void GraphWidget::paintEvent(QPaintEvent*) {
     const QColor inCol = incomingColor(m_dark);
     const QColor outCol = outgoingColor(m_dark);
 
+    const bool useTimeAxis = !m_compact && !m_overview && m_timeRangeSecs > 0;
+    double winStart = 0.0;
+    double winEnd = 1.0;
+    if (useTimeAxis) {
+        const double fullEnd = double(m_samples.back().ts);
+        const double fullSpan = double(std::max<uint64_t>(1, m_timeRangeSecs));
+        const double fullStart = fullEnd - fullSpan;
+        const double winSpan = std::max(10.0, fullSpan * double(m_zoomPercent) / 100.0);
+        const double maxWinStart = std::max(0.0, fullSpan - winSpan);
+        winStart = fullStart + maxWinStart * double(m_panPercent) / 100.0;
+        winEnd = winStart + winSpan;
+    }
+    const double winSpan = std::max(1.0, winEnd - winStart);
+    const double stepX = area.width() / double(count - 1);
+    auto sampleX = [&](int sliceIdx) -> double {
+        if (useTimeAxis) {
+            return area.left() + ((double(m_samples[sliceIdx].ts) - winStart) / winSpan) * area.width();
+        }
+        return area.left() + double(sliceIdx - start) * stepX;
+    };
+
     // Subtle horizontal grid + labels (full graph only)
     if (!m_compact && !m_overview) {
         QFont small = p.font();
@@ -204,19 +240,21 @@ void GraphWidget::paintEvent(QPaintEvent*) {
                 p.drawText(QRectF(8, y - 10, area.left() - 16, 20), Qt::AlignRight | Qt::AlignVCenter, fmtRate(labelVal));
             }
         }
-        // X-axis timestamps
+        // X-axis timestamps reflecting active time window
         p.setPen(m_dark ? QColor("#8c929c") : QColor("#6c7f90"));
+        const QString fmt = (winSpan > 86400.0) ? "MM/dd hh:mm" : ((winSpan > 3600.0) ? "hh:mm" : "hh:mm:ss");
+        const double lblW = (winSpan > 86400.0) ? 84.0 : 64.0;
         for (int k = 0; k <= 4; ++k) {
-            const int idx = start + ((count - 1) * k) / 4;
             const double x = area.left() + (area.width() * k / 4.0);
-            const QString t = QDateTime::fromSecsSinceEpoch(qint64(m_samples[idx].ts)).toString("hh:mm:ss");
-            const double tx = std::clamp(x - 32.0, area.left(), area.right() - 64.0);
+            const qint64 tsVal = useTimeAxis
+                ? qint64(winStart + (winSpan * k / 4.0))
+                : qint64(m_samples[start + ((count - 1) * k) / 4].ts);
+            const QString t = QDateTime::fromSecsSinceEpoch(tsVal).toString(fmt);
+            const double tx = std::clamp(x - lblW * 0.5, area.left(), area.right() - lblW);
             const Qt::Alignment align = (k == 0) ? Qt::AlignLeft : ((k == 4) ? Qt::AlignRight : Qt::AlignCenter);
-            p.drawText(QRectF(tx, area.bottom() + 6, 64, 16), align | Qt::AlignVCenter, t);
+            p.drawText(QRectF(tx, area.bottom() + 6, lblW, 16), align | Qt::AlignVCenter, t);
         }
     }
-
-    const double stepX = area.width() / double(count - 1);
 
     // Curves:
     // - Dark theme (GlassWire dark screenshot): overlapping blue & magenta smooth curves
@@ -228,7 +266,8 @@ void GraphWidget::paintEvent(QPaintEvent*) {
         outPts.reserve(count);
         for (int i = 0; i < count; ++i) {
             const auto& s = m_samples[start + i];
-            const double x = area.left() + i * stepX;
+            const double x = sampleX(start + i);
+            if (useTimeAxis && (x < area.left() - 2.0 || x > area.right() + 2.0)) continue;
             const uint64_t outV = m_showOutgoing ? s.bytesOut : 0;
             const uint64_t inV = m_dark
                 ? (m_showIncoming ? s.bytesIn : 0)
@@ -316,7 +355,8 @@ void GraphWidget::paintEvent(QPaintEvent*) {
         appPts.reserve(count);
         for (int i = 0; i < count; ++i) {
             const uint64_t val = m_samples[start + i].perApp.value(app, 0);
-            const double x = area.left() + i * stepX;
+            const double x = sampleX(start + i);
+            if (useTimeAxis && (x < area.left() - 2.0 || x > area.right() + 2.0)) continue;
             const double y = area.bottom() - double(val) / double(maxVal) * area.height();
             appPts.push_back(QPointF(x, y));
         }
@@ -337,7 +377,8 @@ void GraphWidget::paintEvent(QPaintEvent*) {
     for (int i = 0; i < count; ++i) {
         const int eid = m_samples[start + i].alertEventId;
         if (eid <= 0) continue;
-        const double x = area.left() + i * stepX;
+        const double x = sampleX(start + i);
+        if (useTimeAxis && (x < area.left() || x > area.right())) continue;
         const bool isNew = (eid == 1 || eid == 13);
         if (!clusters.isEmpty() && (x - clusters.back().x) < 26.0) {
             clusters.back().count += 1;
@@ -382,14 +423,18 @@ void GraphWidget::paintEvent(QPaintEvent*) {
     p.setPen(m_dark ? outCol : QColor("#c9427a"));
     p.drawText(QPointF(area.left() + 106, 20), QString("\u25CF \u2191 %1").arg(fmtRate(last.bytesOut)));
     p.setPen(m_dark ? QColor("#9aa0a6") : QColor("#6c7f90"));
-    p.drawText(QRectF(area.right() - 180, 5, 180, 18), Qt::AlignRight | Qt::AlignVCenter,
-               QString("Zoom %1%  •  %2").arg(m_zoomPercent).arg(fmtRate(last.bytesIn + last.bytesOut)));
+    p.drawText(QRectF(area.right() - 240, 5, 240, 18), Qt::AlignRight | Qt::AlignVCenter,
+               QString("%1  •  Zoom %2%  •  %3")
+                   .arg(fmtRangeLabel(m_timeRangeSecs))
+                   .arg(m_zoomPercent)
+                   .arg(fmtRate(last.bytesIn + last.bytesOut)));
 
     if (m_selectedIndex >= start && m_selectedIndex < end) {
-        const int rel = m_selectedIndex - start;
-        const double x = area.left() + rel * stepX;
-        p.setPen(QPen(m_dark ? QColor("#4fa3f7") : QColor("#f07c29"), 1.6));
-        p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        const double x = sampleX(m_selectedIndex);
+        if (x >= area.left() && x <= area.right()) {
+            p.setPen(QPen(m_dark ? QColor("#4fa3f7") : QColor("#f07c29"), 1.6));
+            p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        }
     }
 }
 
@@ -399,23 +444,37 @@ void GraphWidget::mousePressEvent(QMouseEvent* event) {
     const int count = end - start;
     if (count < 2) return;
     const QRectF area = rect().adjusted(m_lastLeftPad, 30, -18, -28);
+    const bool useTimeAxis = m_timeRangeSecs > 0;
+    const double fullEnd = double(m_samples.back().ts);
+    const double fullSpan = double(std::max<uint64_t>(1, m_timeRangeSecs));
+    const double fullStart = fullEnd - fullSpan;
+    const double winSpan = std::max(10.0, fullSpan * double(m_zoomPercent) / 100.0);
+    const double winStart = fullStart + std::max(0.0, fullSpan - winSpan) * double(m_panPercent) / 100.0;
     const double stepX = area.width() / double(count - 1);
+    auto sampleX = [&](int idx) -> double {
+        if (useTimeAxis) {
+            return area.left() + ((double(m_samples[idx].ts) - winStart) / std::max(1.0, winSpan)) * area.width();
+        }
+        return area.left() + double(idx - start) * stepX;
+    };
 
     // Hit-test alert pins first so clicking a pin opens its event popup reliably
     int bestPinIdx = -1;
     double bestDist = 18.0;
     const QPointF clickPos = event->position();
     for (int i = 0; i < count; ++i) {
-        const int eid = m_samples[start + i].alertEventId;
+        const int idx = start + i;
+        const int eid = m_samples[idx].alertEventId;
         if (eid <= 0) continue;
-        const double px = area.left() + i * stepX;
-        const double py = area.bottom() - 26.0;
+        const double px = sampleX(idx);
+        if (useTimeAxis && (px < area.left() || px > area.right())) continue;
+        const double py = area.bottom() - 24.0;
         const double dx = clickPos.x() - px;
         const double dy = clickPos.y() - py;
         const double dist = std::sqrt(dx * dx + dy * dy);
         if (dist < bestDist) {
             bestDist = dist;
-            bestPinIdx = start + i;
+            bestPinIdx = idx;
         }
     }
     if (bestPinIdx >= 0) {
@@ -427,9 +486,17 @@ void GraphWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
 
-    const double rel = (clickPos.x() - area.left()) / std::max(1.0, area.width());
-    const int relIdx = std::clamp(int(rel * (count - 1) + 0.5), 0, count - 1);
-    m_selectedIndex = start + relIdx;
+    int bestIdx = start;
+    double bestDx = 1e9;
+    for (int i = 0; i < count; ++i) {
+        const int idx = start + i;
+        const double dx = std::abs(clickPos.x() - sampleX(idx));
+        if (dx < bestDx) {
+            bestDx = dx;
+            bestIdx = idx;
+        }
+    }
+    m_selectedIndex = bestIdx;
     const auto& s = m_samples[m_selectedIndex];
     emit timestampClicked(s.ts, s.bytesIn, s.bytesOut, s.alertEventId);
     update();
@@ -441,13 +508,27 @@ void GraphWidget::mouseMoveEvent(QMouseEvent* event) {
     const int count = end - start;
     if (count < 2) return;
     const QRectF area = rect().adjusted(m_lastLeftPad, 30, -18, -28);
+    const bool useTimeAxis = m_timeRangeSecs > 0;
+    const double fullEnd = double(m_samples.back().ts);
+    const double fullSpan = double(std::max<uint64_t>(1, m_timeRangeSecs));
+    const double fullStart = fullEnd - fullSpan;
+    const double winSpan = std::max(10.0, fullSpan * double(m_zoomPercent) / 100.0);
+    const double winStart = fullStart + std::max(0.0, fullSpan - winSpan) * double(m_panPercent) / 100.0;
     const double stepX = area.width() / double(count - 1);
+    auto sampleX = [&](int idx) -> double {
+        if (useTimeAxis) {
+            return area.left() + ((double(m_samples[idx].ts) - winStart) / std::max(1.0, winSpan)) * area.width();
+        }
+        return area.left() + double(idx - start) * stepX;
+    };
     const QPointF pos = event->position();
     bool overPin = false;
     for (int i = 0; i < count; ++i) {
-        if (m_samples[start + i].alertEventId <= 0) continue;
-        const double px = area.left() + i * stepX;
-        const double py = area.bottom() - 26.0;
+        const int idx = start + i;
+        if (m_samples[idx].alertEventId <= 0) continue;
+        const double px = sampleX(idx);
+        if (useTimeAxis && (px < area.left() || px > area.right())) continue;
+        const double py = area.bottom() - 24.0;
         const double dx = pos.x() - px;
         const double dy = pos.y() - py;
         if (dx * dx + dy * dy <= 16.0 * 16.0) {

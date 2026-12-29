@@ -86,6 +86,12 @@ pub struct EngineState {
     pub accounting_mode: &'static str,
     pub next_alert_id: u64,
     pub timeline: VecDeque<TimePoint>,
+    pub timeline_1m: VecDeque<TimePoint>,
+    min_bucket_id: u64,
+    min_bucket_in: u64,
+    min_bucket_out: u64,
+    min_bucket_count: u64,
+    min_bucket_alert: Option<u16>,
     pub apps: HashMap<String, AppUsage>,
     pub app_cgroups: HashMap<String, Vec<String>>,
     pub app_endpoints: HashMap<String, Vec<String>>,
@@ -125,7 +131,13 @@ impl EngineState {
             socket_baseline_ready: false,
             accounting_mode: if sim_mode { "sim" } else { "netlink_route" },
             next_alert_id: 1,
-            timeline: VecDeque::with_capacity(360),
+            timeline: VecDeque::with_capacity(3600),
+            timeline_1m: VecDeque::with_capacity(1440),
+            min_bucket_id: 0,
+            min_bucket_in: 0,
+            min_bucket_out: 0,
+            min_bucket_count: 0,
+            min_bucket_alert: None,
             apps: HashMap::new(),
             app_cgroups: HashMap::new(),
             app_endpoints: HashMap::new(),
@@ -380,14 +392,42 @@ impl EngineState {
         per_app.insert("curl".into(), (bi * 9 + bo * 10) / 100);
         per_app.insert("ssh".into(), (bo * 45) / 100);
         per_app.insert("systemd-resolved".into(), 4_000 + ((now * 59) % 14_000));
-        self.timeline.push_back(TimePoint {
+        self.push_timeline_sample(TimePoint {
             ts: now,
             bytes_in: bi,
             bytes_out: bo,
             alert_event_id: None,
             per_app,
         });
-        while self.timeline.len() > 360 {
+    }
+
+    fn push_timeline_sample(&mut self, point: TimePoint) {
+        let bucket = point.ts / 60;
+        if self.min_bucket_count > 0 && bucket != self.min_bucket_id {
+            self.timeline_1m.push_back(TimePoint {
+                ts: self.min_bucket_id * 60 + 30,
+                bytes_in: self.min_bucket_in / self.min_bucket_count,
+                bytes_out: self.min_bucket_out / self.min_bucket_count,
+                alert_event_id: self.min_bucket_alert,
+                per_app: HashMap::new(),
+            });
+            while self.timeline_1m.len() > 43_200 {
+                self.timeline_1m.pop_front();
+            }
+            self.min_bucket_in = 0;
+            self.min_bucket_out = 0;
+            self.min_bucket_count = 0;
+            self.min_bucket_alert = None;
+        }
+        self.min_bucket_id = bucket;
+        self.min_bucket_in = self.min_bucket_in.saturating_add(point.bytes_in);
+        self.min_bucket_out = self.min_bucket_out.saturating_add(point.bytes_out);
+        self.min_bucket_count = self.min_bucket_count.saturating_add(1);
+        if point.alert_event_id.is_some() {
+            self.min_bucket_alert = point.alert_event_id;
+        }
+        self.timeline.push_back(point);
+        while self.timeline.len() > 3600 {
             self.timeline.pop_front();
         }
     }
@@ -412,16 +452,13 @@ impl EngineState {
         self.total_in += d_in;
         self.total_out += d_out;
 
-        self.timeline.push_back(TimePoint {
+        self.push_timeline_sample(TimePoint {
             ts: now,
             bytes_in: d_in,
             bytes_out: d_out,
             alert_event_id: None,
             per_app: HashMap::new(),
         });
-        while self.timeline.len() > 360 {
-            self.timeline.pop_front();
-        }
 
         let enrich = userspace_enrich_enabled();
         let sdb = if enrich {
@@ -685,6 +722,12 @@ impl EngineState {
         self.total_in = 0;
         self.total_out = 0;
         self.timeline.clear();
+        self.timeline_1m.clear();
+        self.min_bucket_id = 0;
+        self.min_bucket_in = 0;
+        self.min_bucket_out = 0;
+        self.min_bucket_count = 0;
+        self.min_bucket_alert = None;
         self.apps.clear();
         self.hosts.clear();
         self.traffic_types.clear();
@@ -903,30 +946,67 @@ impl EngineState {
     pub fn to_timeline_json(&self, range_secs: u64) -> String {
         let now = now_secs();
         let cutoff = now.saturating_sub(range_secs);
-        let items: Vec<String> = self
-            .timeline
-            .iter()
-            .filter(|p| range_secs == 0 || p.ts >= cutoff)
-            .map(|p| {
-                let pin = p
-                    .alert_event_id
-                    .map(|id| id.to_string())
-                    .unwrap_or_else(|| "null".into());
-                let app_entries: Vec<String> = p
-                    .per_app
-                    .iter()
-                    .map(|(k, v)| format!("\"{}\":{}", esc(k), v))
-                    .collect();
-                format!(
-                    "{{\"ts\":{},\"in\":{},\"out\":{},\"alert\":{},\"apps\":{{{}}}}}",
-                    p.ts,
-                    p.bytes_in,
-                    p.bytes_out,
-                    pin,
-                    app_entries.join(",")
-                )
-            })
-            .collect();
+        let raw: Vec<&TimePoint> = if range_secs > 3600 {
+            let mut merged: Vec<&TimePoint> = self
+                .timeline_1m
+                .iter()
+                .filter(|p| p.ts >= cutoff)
+                .collect();
+            let last_min_ts = merged.last().map(|p| p.ts).unwrap_or(0);
+            for p in self.timeline.iter().filter(|p| p.ts >= cutoff && p.ts > last_min_ts) {
+                merged.push(p);
+            }
+            merged
+        } else {
+            self.timeline
+                .iter()
+                .filter(|p| range_secs == 0 || p.ts >= cutoff)
+                .collect()
+        };
+
+        let max_points = 240usize;
+        let items: Vec<String> = if raw.len() <= max_points {
+            raw.into_iter()
+                .map(|p| {
+                    let pin = p
+                        .alert_event_id
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "null".into());
+                    let app_entries: Vec<String> = p
+                        .per_app
+                        .iter()
+                        .map(|(k, v)| format!("\"{}\":{}", esc(k), v))
+                        .collect();
+                    format!(
+                        "{{\"ts\":{},\"in\":{},\"out\":{},\"alert\":{},\"apps\":{{{}}}}}",
+                        p.ts,
+                        p.bytes_in,
+                        p.bytes_out,
+                        pin,
+                        app_entries.join(",")
+                    )
+                })
+                .collect()
+        } else {
+            let chunk = (raw.len() + max_points - 1) / max_points;
+            raw.chunks(chunk)
+                .map(|c| {
+                    let ts = c.last().map(|p| p.ts).unwrap_or(now);
+                    let bytes_in = c.iter().map(|p| p.bytes_in).max().unwrap_or(0);
+                    let bytes_out = c.iter().map(|p| p.bytes_out).max().unwrap_or(0);
+                    let pin = c
+                        .iter()
+                        .rev()
+                        .find_map(|p| p.alert_event_id)
+                        .map(|id| id.to_string())
+                        .unwrap_or_else(|| "null".into());
+                    format!(
+                        "{{\"ts\":{},\"in\":{},\"out\":{},\"alert\":{},\"apps\":{{}}}}",
+                        ts, bytes_in, bytes_out, pin
+                    )
+                })
+                .collect()
+        };
         format!("[{}]", items.join(","))
     }
 

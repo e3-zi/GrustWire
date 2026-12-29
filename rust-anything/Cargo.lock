@@ -4,28 +4,28 @@ version = 4
 
 [[package]]
 name = "ra-alerts"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-models",
 ]
 
 [[package]]
 name = "ra-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-service",
 ]
 
 [[package]]
 name = "ra-driver-proto"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-models",
 ]
 
 [[package]]
 name = "ra-enrich"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-models",
  "ra-storage",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "ra-ffi"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-linux",
  "ra-service",
@@ -41,18 +41,18 @@ dependencies = [
 
 [[package]]
 name = "ra-linux"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-models",
 ]
 
 [[package]]
 name = "ra-models"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "ra-service"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-alerts",
  "ra-driver-proto",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "ra-sim"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-alerts",
  "ra-driver-proto",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "ra-storage"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "ra-models",
 ]

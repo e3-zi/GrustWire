@@ -30,6 +30,7 @@ public:
     void setVisibleApps(const QSet<QString>& apps, const QMap<QString, QColor>& colors);
     void setZoomPercent(int percent); // 10..100 (100 = full range, 20 = zoomed in 5x)
     void setPanPercent(int percent);  // 0..100 (100 = latest/right edge)
+    void setTimeRangeSecs(uint64_t secs);
     int zoomPercent() const { return m_zoomPercent; }
 
 signals:
@@ -57,6 +58,7 @@ private:
     QMap<QString, QColor> m_appColors;
     int m_zoomPercent = 100;
     int m_panPercent = 100;
+    uint64_t m_timeRangeSecs = 300;
     int m_selectedIndex = -1;
     double m_lastLeftPad = 76.0;
 };
