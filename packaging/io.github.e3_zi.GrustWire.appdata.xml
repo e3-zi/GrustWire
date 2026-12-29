@@ -11,6 +11,11 @@
   </description>
   <launchable type="desktop-id">grustwire.desktop</launchable>
   <releases>
+    <release version="0.0.3" date="2026-12-29">
+      <description>
+        <p>Persist 1-minute graph timeline history in SQLite (~/.config/GrustWire/history.db) so 3h, 24h, 1w, and 1m ranges survive restarts, and generalize running-app discovery in Firewall across all installed desktop apps (Java/JVM, Electron, Python, Node, shell wrappers, Flatpak, Snap, and AppImage) using StartupWMClass, /proc/pid/cmdline, and normalized token matching.</p>
+      </description>
+    </release>
     <release version="0.0.2" date="2026-12-29">
       <description>
         <p>Fixed Graph time-range filters (1m, 1w, 24h, 3h, 5m) by adding a 1-hour 1-second ring buffer plus a 30-day 1-minute rollup buffer with downsampling in the Rust engine, mapping GraphWidget samples/pins/X-axis labels onto the true selected time window, showing the active range in the top-right badge, and syncing the RangePill buttons with Settings.</p>

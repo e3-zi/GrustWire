@@ -109,6 +109,12 @@ CREATE TABLE IF NOT EXISTS firewall_rules (
     blocked INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS timeline_1m (
+    ts INTEGER PRIMARY KEY,
+    bytes_in INTEGER NOT NULL DEFAULT 0,
+    bytes_out INTEGER NOT NULL DEFAULT 0,
+    alert_event_id INTEGER
+);
 "#;
 
 #[derive(Debug)]
@@ -140,6 +146,28 @@ impl SqliteDb {
                 unsafe { sqlite3_close(raw) };
             }
             return Err(StorageError(format!("sqlite3_open_v2 failed ({rc}): {msg}")));
+        }
+        Ok(Self { raw })
+    }
+
+    pub fn open_read_write<P: AsRef<Path>>(path: P) -> Result<Self, StorageError> {
+        let c_path = CString::new(path.as_ref().to_string_lossy().as_bytes())
+            .map_err(|e| StorageError(e.to_string()))?;
+        let mut raw = ptr::null_mut();
+        let rc = unsafe {
+            sqlite3_open_v2(
+                c_path.as_ptr(),
+                &mut raw,
+                SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                ptr::null(),
+            )
+        };
+        if rc != SQLITE_OK {
+            let msg = last_err(raw);
+            if !raw.is_null() {
+                unsafe { sqlite3_close(raw) };
+            }
+            return Err(StorageError(format!("sqlite3_open_v2 rw failed ({rc}): {msg}")));
         }
         Ok(Self { raw })
     }
@@ -267,6 +295,66 @@ impl SqliteDb {
             return Err(StorageError(format!("insert alert failed ({rc})")));
         }
         Ok(())
+    }
+
+    pub fn upsert_timeline_minute(
+        &self,
+        ts: i64,
+        bytes_in: u64,
+        bytes_out: u64,
+        alert_event_id: Option<u16>,
+    ) -> Result<(), StorageError> {
+        let stmt = Stmt::prepare(
+            self.raw,
+            "INSERT INTO timeline_1m(ts, bytes_in, bytes_out, alert_event_id) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(ts) DO UPDATE SET bytes_in=excluded.bytes_in, bytes_out=excluded.bytes_out, alert_event_id=excluded.alert_event_id",
+        )?;
+        stmt.bind_i64(1, ts)?;
+        stmt.bind_i64(2, bytes_in.min(i64::MAX as u64) as i64)?;
+        stmt.bind_i64(3, bytes_out.min(i64::MAX as u64) as i64)?;
+        stmt.bind_i64(4, i64::from(alert_event_id.unwrap_or(0)))?;
+        let rc = stmt.step()?;
+        if rc != SQLITE_DONE {
+            return Err(StorageError(format!("upsert timeline_1m failed ({rc})")));
+        }
+        Ok(())
+    }
+
+    pub fn load_timeline_minutes(&self, since_ts: i64) -> Result<Vec<(u64, u64, u64, Option<u16>)>, StorageError> {
+        let stmt = Stmt::prepare(
+            self.raw,
+            "SELECT ts, bytes_in, bytes_out, alert_event_id FROM timeline_1m WHERE ts >= ?1 ORDER BY ts ASC",
+        )?;
+        stmt.bind_i64(1, since_ts)?;
+        let mut out = Vec::new();
+        while stmt.step()? == SQLITE_ROW {
+            let ts = stmt.col_i64(0).max(0) as u64;
+            let bi = stmt.col_i64(1).max(0) as u64;
+            let bo = stmt.col_i64(2).max(0) as u64;
+            let aid = stmt.col_i64(3);
+            let alert = if aid > 0 && aid <= i64::from(u16::MAX) {
+                Some(aid as u16)
+            } else {
+                None
+            };
+            out.push((ts, bi, bo, alert));
+        }
+        Ok(out)
+    }
+
+    pub fn prune_timeline_minutes(&self, before_ts: i64) -> Result<(), StorageError> {
+        let stmt = Stmt::prepare(self.raw, "DELETE FROM timeline_1m WHERE ts < ?1")?;
+        stmt.bind_i64(1, before_ts)?;
+        let rc = stmt.step()?;
+        if rc != SQLITE_DONE {
+            return Err(StorageError(format!("prune timeline_1m failed ({rc})")));
+        }
+        Ok(())
+    }
+
+    pub fn clear_timeline_minutes(&self) -> Result<(), StorageError> {
+        self.exec("DELETE FROM timeline_1m")
     }
 }
 

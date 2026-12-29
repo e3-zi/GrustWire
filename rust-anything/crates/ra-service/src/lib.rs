@@ -109,7 +109,7 @@ pub struct EngineState {
 impl EngineState {
     pub fn new(sim_mode: bool, storage_db_path: Option<PathBuf>) -> Self {
         let limit = 10 * 1024 * 1024 * 1024u64; // 10 GiB default data plan
-        let history_db = open_history_db().ok();
+        let history_db = open_history_db(sim_mode).ok();
         let mut st = Self {
             sim_mode,
             running: false,
@@ -157,6 +157,7 @@ impl EngineState {
             match ra_linux::bpf_init() {
                 Ok(()) => {
                     st.load_data_plan_config();
+                    st.load_timeline_history();
                     st.tick_live();
                 }
                 Err(e) => {
@@ -401,14 +402,42 @@ impl EngineState {
         });
     }
 
+    fn load_timeline_history(&mut self) {
+        let Some(db) = &self.history_db else { return; };
+        let now = now_secs();
+        let since = now.saturating_sub(2_592_000); // 30 days
+        let _ = db.prune_timeline_minutes(since as i64);
+        if let Ok(rows) = db.load_timeline_minutes(since as i64) {
+            for (ts, bytes_in, bytes_out, alert_event_id) in rows {
+                self.timeline_1m.push_back(TimePoint {
+                    ts,
+                    bytes_in,
+                    bytes_out,
+                    alert_event_id,
+                    per_app: HashMap::new(),
+                });
+            }
+            while self.timeline_1m.len() > 43_200 {
+                self.timeline_1m.pop_front();
+            }
+        }
+    }
+
     fn push_timeline_sample(&mut self, point: TimePoint) {
         let bucket = point.ts / 60;
         if self.min_bucket_count > 0 && bucket != self.min_bucket_id {
+            let b_ts = self.min_bucket_id * 60 + 30;
+            let b_in = self.min_bucket_in / self.min_bucket_count;
+            let b_out = self.min_bucket_out / self.min_bucket_count;
+            let b_alert = self.min_bucket_alert;
+            if let Some(db) = &self.history_db {
+                let _ = db.upsert_timeline_minute(b_ts as i64, b_in, b_out, b_alert);
+            }
             self.timeline_1m.push_back(TimePoint {
-                ts: self.min_bucket_id * 60 + 30,
-                bytes_in: self.min_bucket_in / self.min_bucket_count,
-                bytes_out: self.min_bucket_out / self.min_bucket_count,
-                alert_event_id: self.min_bucket_alert,
+                ts: b_ts,
+                bytes_in: b_in,
+                bytes_out: b_out,
+                alert_event_id: b_alert,
                 per_app: HashMap::new(),
             });
             while self.timeline_1m.len() > 43_200 {
@@ -723,6 +752,9 @@ impl EngineState {
         self.total_out = 0;
         self.timeline.clear();
         self.timeline_1m.clear();
+        if let Some(db) = &self.history_db {
+            let _ = db.clear_timeline_minutes();
+        }
         self.min_bucket_id = 0;
         self.min_bucket_in = 0;
         self.min_bucket_out = 0;
@@ -1189,8 +1221,29 @@ pub fn default_socket_path() -> PathBuf {
     }
 }
 
-fn open_history_db() -> Result<SqliteDb, ra_storage::StorageError> {
-    let db = SqliteDb::open_in_memory()?;
+fn history_db_path() -> Option<PathBuf> {
+    let cfg = data_plan_config_path()?;
+    Some(cfg.parent()?.join("history.db"))
+}
+
+fn open_history_db(sim_mode: bool) -> Result<SqliteDb, ra_storage::StorageError> {
+    let db = if sim_mode {
+        SqliteDb::open_in_memory()?
+    } else if let Some(path) = history_db_path() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+            fix_pkexec_owner(parent);
+        }
+        match SqliteDb::open_read_write(&path) {
+            Ok(d) => {
+                fix_pkexec_owner(&path);
+                d
+            }
+            Err(_) => SqliteDb::open_in_memory()?,
+        }
+    } else {
+        SqliteDb::open_in_memory()?
+    };
     db.init_runtime_schema()?;
     Ok(db)
 }

@@ -434,6 +434,7 @@ struct InstalledAppEntry {
     QString source;      // "System", "Package", "Flatpak", "Snap", "AppImage", "Nix"
     QString iconName;    // Icon= from .desktop or file path
     QString execPath;    // Exec= or AppImage path
+    QString wmClass;     // StartupWMClass= from .desktop (helps match Java/Electron/wrapper apps)
     bool isSystem = false;
 };
 
@@ -518,30 +519,158 @@ static QPixmap resolveProtectionIcon(const InstalledAppEntry& e, int size = 22) 
     return resolveAppIconPixmap(e.key, size);
 }
 
-static QSet<QString> discoverRunningExeNames() {
-    QSet<QString> out;
+struct RunningProcTokens {
+    QSet<QString> exact; // exact lowercase exe basename, comm, script/jar basename, app dir
+    QSet<QString> norm;  // alphanumeric-only lowercase tokens (len >= 4) for wrapper/JVM/Electron matching
+};
+
+static QString normalizeAppToken(const QString& s) {
+    QString out;
+    out.reserve(s.size());
+    for (QChar ch : s) {
+        if (ch.isLetterOrNumber()) out.append(ch.toLower());
+    }
+    return out;
+}
+
+static bool isGenericWrapperName(const QString& low) {
+    static const QSet<QString> kWrappers = {
+        "sh", "bash", "dash", "zsh", "fish", "env", "exec", "nohup", "setsid",
+        "python", "python2", "python3", "perl", "ruby", "node", "nodejs", "bun", "deno",
+        "java", "javaw", "electron", "chrome", "chromium", "mono", "dotnet", "wine", "wine64",
+        "flatpak", "snap", "bwrap", "xdg-open", "gtk-launch", "dbus-run-session",
+        "run", "start", "bin", "lib", "usr", "opt", "app", "share", "local", "home"
+    };
+    return kWrappers.contains(low);
+}
+
+static bool isGenericAppWord(const QString& norm) {
+    static const QSet<QString> kGeneric = {
+        "system", "settings", "manager", "terminal", "desktop", "viewer", "editor",
+        "client", "helper", "daemon", "browser", "player", "files", "notes", "clock",
+        "music", "video", "store", "update", "updates", "launcher", "service", "control",
+        "monitor", "network", "preferences", "configuration", "application", "applications"
+    };
+    return norm.size() < 4 || kGeneric.contains(norm);
+}
+
+static QString stripAppExt(QString name) {
+    for (const QString& ext : {".jar", ".py", ".js", ".mjs", ".cjs", ".sh", ".appimage", ".bin", ".exe", ".desktop"}) {
+        if (name.endsWith(ext, Qt::CaseInsensitive)) {
+            name.chop(ext.size());
+            break;
+        }
+    }
+    return name;
+}
+
+static RunningProcTokens discoverRunningProcTokens() {
+    RunningProcTokens out;
+    auto insertToken = [&](const QString& raw, bool allowNorm) {
+        QString low = raw.trimmed().toLower();
+        if (low.isEmpty() || isGenericWrapperName(low)) return;
+        out.exact.insert(low);
+        const QString stripped = stripAppExt(low);
+        if (!stripped.isEmpty() && !isGenericWrapperName(stripped)) {
+            out.exact.insert(stripped);
+            if (allowNorm) {
+                const QString n = normalizeAppToken(stripped);
+                if (!isGenericAppWord(n)) out.norm.insert(n);
+            }
+        }
+    };
+
     QDir proc("/proc");
     for (const QString& entry : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool ok = false;
         entry.toUInt(&ok);
         if (!ok) continue;
+
         const QString exeLink = QString("/proc/%1/exe").arg(entry);
         const QFileInfo fi(exeLink);
         if (fi.isSymLink()) {
             QString target = fi.symLinkTarget();
             if (target.endsWith(" (deleted)")) target.chop(10);
-            const QString base = QFileInfo(target).fileName().toLower();
-            if (!base.isEmpty() && base != "sh" && base != "bash") {
-                out.insert(base);
+            insertToken(QFileInfo(target).fileName(), true);
+            // Capture parent app dir under /opt/<app>/, /app/<app>/, /snap/<app>/, ~/.local/share/<app>/
+            const QStringList parts = target.split('/', Qt::SkipEmptyParts);
+            for (int i = 0; i + 1 < parts.size(); ++i) {
+                if (parts[i] == "opt" || parts[i] == "snap" || parts[i] == "Applications") {
+                    insertToken(parts[i + 1], true);
+                }
             }
         }
+
         QFile commFile(QString("/proc/%1/comm").arg(entry));
         if (commFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            const QString comm = QString::fromUtf8(commFile.readAll()).trimmed().toLower();
-            if (!comm.isEmpty()) out.insert(comm);
+            insertToken(QString::fromUtf8(commFile.readAll()).trimmed(), true);
+        }
+
+        // Parse /proc/<pid>/cmdline to catch Java/JVM, Electron, Python, Node, Flatpak, Snap, AppImage wrappers
+        QFile cmdFile(QString("/proc/%1/cmdline").arg(entry));
+        if (cmdFile.open(QIODevice::ReadOnly)) {
+            const QByteArray raw = cmdFile.read(1536);
+            const QList<QByteArray> args = raw.split('\0');
+            for (const QByteArray& argBytes : args) {
+                if (argBytes.isEmpty() || argBytes.startsWith('-')) continue;
+                const QString arg = QString::fromUtf8(argBytes).trimmed();
+                if (arg.isEmpty() || arg.size() > 260) continue;
+                // Flatpak/Snap reverse-DNS IDs (e.g. org.mozilla.firefox, com.abdownloadmanager.app)
+                if (arg.contains('/') || arg.endsWith(".jar", Qt::CaseInsensitive)
+                    || arg.endsWith(".py", Qt::CaseInsensitive)
+                    || arg.endsWith(".js", Qt::CaseInsensitive)
+                    || arg.endsWith(".AppImage", Qt::CaseInsensitive)
+                    || arg.count('.') >= 2) {
+                    const QString base = QFileInfo(arg).fileName();
+                    insertToken(base, true);
+                    // For reverse-DNS IDs also register last segment (if specific enough)
+                    if (base.count('.') >= 2 && !base.contains(' ')) {
+                        const QString last = base.section('.', -1);
+                        if (last.size() >= 4) insertToken(last, true);
+                    }
+                    // App dir under /opt/<app>/, /snap/<app>/, /app/<app>/, etc.
+                    if (arg.contains("/opt/") || arg.contains("/snap/") || arg.contains("/Applications/")) {
+                        const QStringList parts = arg.split('/', Qt::SkipEmptyParts);
+                        for (int i = 0; i + 1 < parts.size(); ++i) {
+                            if (parts[i] == "opt" || parts[i] == "snap" || parts[i] == "Applications") {
+                                insertToken(parts[i + 1], true);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     return out;
+}
+
+static bool isInstalledAppRunning(const InstalledAppEntry& inst, const RunningProcTokens& procs) {
+    const QString keyLow = inst.key.toLower();
+    if (procs.exact.contains(keyLow)) return true;
+
+    const QString execBase = QFileInfo(inst.execPath).fileName().toLower();
+    if (!execBase.isEmpty() && !isGenericWrapperName(execBase) && procs.exact.contains(execBase)) {
+        return true;
+    }
+
+    const QString wmLow = inst.wmClass.toLower();
+    if (!wmLow.isEmpty() && procs.exact.contains(wmLow)) return true;
+
+    // Flexible normalized matching (catches ABDownloadManager / Java / Electron / AppImage / Flatpak wrappers)
+    const QString keyNorm = normalizeAppToken(stripAppExt(keyLow));
+    if (!isGenericAppWord(keyNorm) && procs.norm.contains(keyNorm)) return true;
+
+    if (!wmLow.isEmpty()) {
+        const QString wmNorm = normalizeAppToken(wmLow);
+        if (!isGenericAppWord(wmNorm) && procs.norm.contains(wmNorm)) return true;
+    }
+
+    const QString dispNorm = normalizeAppToken(inst.displayName);
+    if (!isGenericAppWord(dispNorm) && dispNorm.size() >= 5 && procs.norm.contains(dispNorm)) {
+        return true;
+    }
+
+    return false;
 }
 
 static QVector<InstalledAppEntry> discoverInstalledApps() {
@@ -555,7 +684,7 @@ static QVector<InstalledAppEntry> discoverInstalledApps() {
             const QString file = it.next();
             QFile f(file);
             if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-            QString name, exec, icon, type, noDisplay, categories;
+            QString name, exec, icon, type, noDisplay, categories, wmClass;
             bool inMain = false;
             while (!f.atEnd()) {
                 const QString line = QString::fromUtf8(f.readLine()).trimmed();
@@ -570,6 +699,7 @@ static QVector<InstalledAppEntry> discoverInstalledApps() {
                 else if (line.startsWith("Type=") && type.isEmpty()) type = line.mid(5);
                 else if (line.startsWith("NoDisplay=") && noDisplay.isEmpty()) noDisplay = line.mid(10);
                 else if (line.startsWith("Categories=") && categories.isEmpty()) categories = line.mid(11);
+                else if (line.startsWith("StartupWMClass=") && wmClass.isEmpty()) wmClass = line.mid(15);
             }
             if (type != "Application" || name.isEmpty() || exec.isEmpty()) continue;
             if (noDisplay.compare("true", Qt::CaseInsensitive) == 0) continue;
@@ -596,7 +726,7 @@ static QVector<InstalledAppEntry> discoverInstalledApps() {
                 && (name.contains("System", Qt::CaseInsensitive) || key.startsWith("systemd") || key.startsWith("gnome-") || key.startsWith("kcm"));
 
             if (!map.contains(key)) {
-                map.insert(key, {key, name, source, icon, firstTok, isSys});
+                map.insert(key, {key, name, source, icon, firstTok, wmClass, isSys});
             }
         }
     };
@@ -630,7 +760,7 @@ static QVector<InstalledAppEntry> discoverInstalledApps() {
         for (const QFileInfo& fi : d.entryInfoList({"*.AppImage", "*.appimage"}, QDir::Files)) {
             const QString key = fi.baseName().toLower();
             if (!map.contains(key)) {
-                map.insert(key, {key, fi.baseName(), "AppImage", "", fi.absoluteFilePath(), false});
+                map.insert(key, {key, fi.baseName(), "AppImage", "", fi.absoluteFilePath(), "", false});
             }
         }
     }
@@ -1233,7 +1363,7 @@ private slots:
         const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
         if (nowSecs - m_lastRunningScanSecs >= 5) {
             m_lastRunningScanSecs = nowSecs;
-            m_runningExeCache = discoverRunningExeNames();
+            m_runningProcCache = discoverRunningProcTokens();
         }
         QSet<QString> seenFwLower;
         for (const auto& o : fwRows) seenFwLower.insert(o["app"].toString().toLower());
@@ -1253,7 +1383,7 @@ private slots:
         for (const auto& inst : m_installedApps) {
             const QString low = inst.key.toLower();
             if (seenFwLower.contains(low)) continue;
-            if (!m_runningExeCache.contains(low)) continue;
+            if (!isInstalledAppRunning(inst, m_runningProcCache)) continue;
             if (!filter.isEmpty() && !low.contains(filter) && !inst.displayName.toLower().contains(filter)) continue;
             QJsonObject obj;
             obj["app"] = inst.key;
@@ -2344,7 +2474,7 @@ private:
         for (auto it = m_appCheckboxes.constBegin(); it != m_appCheckboxes.constEnd(); ++it) {
             const QString k = it.key();
             if (!merged.contains(k.toLower())) {
-                merged.insert(k.toLower(), {k, k, "System", "", "", true});
+                merged.insert(k.toLower(), {k, k, "System", "", "", "", true});
             }
         }
 
@@ -3030,7 +3160,7 @@ private:
     QTableWidget* m_protTable = nullptr;
     QVector<InstalledAppEntry> m_installedApps;
     mutable QHash<QString, QPixmap> m_iconCache;
-    QSet<QString> m_runningExeCache;
+    RunningProcTokens m_runningProcCache;
     qint64 m_lastRunningScanSecs = 0;
     int m_iconEpoch = 0;
     QSet<QString> m_blockedInApps;
