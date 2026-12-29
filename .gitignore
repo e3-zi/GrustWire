@@ -1,0 +1,10 @@
+# Local binaries, extracted files, and build artifacts (never commit)
+*.exe
+extracted/
+docs/reverse-engineering/
+AppDir/
+dist/
+gui-qt6/build/
+rust-anything/target/
+*.AppImage
+*.bak

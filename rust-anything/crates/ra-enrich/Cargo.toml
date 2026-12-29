@@ -1,0 +1,9 @@
+[package]
+name = "ra-enrich"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ra-models = { path = "../ra-models" }
+ra-storage = { path = "../ra-storage" }

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GrustWire
+Comment=Native Linux network monitor and firewall built with Rust and Qt6
+Exec=AppRun
+Icon=grustwire
+Categories=Network;Monitor;
+Terminal=false

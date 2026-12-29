@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.e3_zi.GrustWire</id>
+  <name>GrustWire</name>
+  <summary>Native Linux network monitor and firewall built with Rust and Qt6</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <content_rating type="oars-1.1"/>
+  <description>
+    <p>Standalone Linux network monitor and firewall featuring a required kernel-direct eBPF collector, netlink telemetry (NETLINK_ROUTE, NETLINK_SOCK_DIAG, conntrack), a GlassWire-inspired glassmorphism Qt6 UI with top-tab navigation, 4-column Usage overview (donut chart and dual bars), interactive smooth graphs, configurable global/per-app data plan quotas, 16 alert rules, incognito/snooze privacy controls, persistent Minimize to Tray, LAN device discovery, per-app cgroupv2 nftables blocking, a full Settings page, and verified in-app AppImage updates.</p>
+  </description>
+  <launchable type="desktop-id">grustwire.desktop</launchable>
+  <releases>
+    <release version="0.0.1" date="2026-12-29">
+      <description>
+        <p>Initial clean release of GrustWire with kernel-direct eBPF telemetry and per-process directional firewall blocking, distro-agnostic Protection tab with instant rule apply, GlassWire-inspired glassmorphism Dark and Light Qt6 themes, interactive Graph with event pins, 4-column Usage overview, Alerts, LAN Things discovery, and Settings with verified in-app AppImage updates.</p>
+      </description>
+    </release>
+  </releases>
+</component>

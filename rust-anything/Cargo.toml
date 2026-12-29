@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ra-models",
+    "crates/ra-driver-proto",
+    "crates/ra-storage",
+    "crates/ra-enrich",
+    "crates/ra-alerts",
+    "crates/ra-sim",
+    "crates/ra-linux",
+    "crates/ra-service",
+    "crates/ra-ffi",
+    "crates/ra-cli",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"

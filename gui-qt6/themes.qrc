@@ -1,0 +1,26 @@
+<RCC>
+  <qresource prefix="/themes">
+    <file>dark.qss</file>
+    <file>light.qss</file>
+  </qresource>
+  <qresource prefix="/icons">
+    <file alias="logo.png">icons/logo.png</file>
+    <file alias="graph.svg">icons/graph.svg</file>
+    <file alias="usage.svg">icons/usage.svg</file>
+    <file alias="firewall.svg">icons/firewall.svg</file>
+    <file alias="alerts.svg">icons/alerts.svg</file>
+    <file alias="things.svg">icons/things.svg</file>
+    <file alias="mini.svg">icons/mini.svg</file>
+    <file alias="theme.svg">icons/theme.svg</file>
+    <file alias="settings.svg">icons/settings.svg</file>
+    <file alias="incognito.svg">icons/incognito.svg</file>
+    <file alias="snooze.svg">icons/snooze.svg</file>
+    <file alias="updates.svg">icons/updates.svg</file>
+    <file alias="chevron-down.svg">icons/chevron-down.svg</file>
+    <file alias="chevron-up.svg">icons/chevron-up.svg</file>
+    <file alias="github.svg">icons/github.svg</file>
+    <file alias="check.svg">icons/check.svg</file>
+    <file alias="flame.svg">icons/flame.svg</file>
+    <file alias="protection.svg">icons/protection.svg</file>
+  </qresource>
+</RCC>
